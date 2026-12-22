@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class LocalAssistant(context: Context) {
+class LocalAssistant(private val context: Context) {
     private val modelFile = File(context.filesDir, "assistant.gguf")
     private var loaded = false
     private val _status = MutableStateFlow(
