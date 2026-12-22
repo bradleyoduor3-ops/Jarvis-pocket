@@ -1,6 +1,7 @@
 #include <jni.h>
 #include "llama.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@ namespace {
 llama_model * model = nullptr;
 llama_context * context = nullptr;
 std::mutex inference_mutex;
+std::atomic<bool> generation_cancelled{false};
 bool backend_initialized = false;
 constexpr int kContextSize = 1024;
 constexpr int kBatchSize = 128;
@@ -70,6 +72,16 @@ size_t complete_utf8_prefix(const std::string &text) {
     }
     return i;
 }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jarvispocket_model_NativeLlama_beginGeneration(JNIEnv *, jobject) {
+    generation_cancelled.store(false);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jarvispocket_model_NativeLlama_cancelGeneration(JNIEnv *, jobject) {
+    generation_cancelled.store(true);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -157,7 +169,9 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
     std::string pending_utf8;
     for (int position = static_cast<int>(tokens.size());
          position < kContextSize && answer.size() < 1'000; ++position) {
+        if (generation_cancelled.load()) break;
         const llama_token next = llama_sampler_sample(sampler, context, -1);
+        if (generation_cancelled.load()) break;
         if (llama_vocab_is_eog(vocab, next)) break;
         char piece[256];
         const int piece_size = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, true);
@@ -170,6 +184,7 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
         pending_utf8 += fragment;
         const size_t ready = complete_utf8_prefix(pending_utf8);
         if (ready > 0 && on_token != nullptr) {
+            if (generation_cancelled.load()) break;
             const std::string ready_text = pending_utf8.substr(0, ready);
             pending_utf8.erase(0, ready);
             jstring token_text = to_java_string(env, ready_text);
@@ -180,6 +195,7 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
                 break;
             }
         }
+        if (generation_cancelled.load()) break;
         batch_set(batch, &next, 1, position);
         if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
             answer = answer.empty()

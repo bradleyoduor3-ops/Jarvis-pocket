@@ -5,7 +5,7 @@ Jarvis Pocket is an Android-first, offline-oriented voice assistant for Android 
 ## What is currently implemented
 
 - Compose chat UI with dark/light themes, animated status orb, offline badge, first-run model picker, and British-English Android TextToSpeech fallback.
-- llama.cpp CPU inference through JNI, with a 1024-token context, four threads, and token callbacks for streaming.
+- llama.cpp CPU inference through JNI, with a 1024-token context, four threads, token callbacks for streaming, and a visible 60-second generation timeout.
 - Vosk-backed foreground wake-word service, using an imported small English model and the “Hey Jarvis” phrase.
 - Room persistence for notes/reminders, natural-language reminder scheduling, local notification delivery, and notes/reminders screen.
 - Offline commands for app launch, websites, flashlight, Wi-Fi/Bluetooth/brightness settings, alarms/timers, notification reading, time/date, battery, and storage.
@@ -22,7 +22,7 @@ Some features are still incomplete and are explicitly surfaced rather than simul
 
 ## Signed release APK
 
-Release builds compile native libraries using CMake `Release` and `-O3`. GitHub Actions uploads the separately named `jarvis-pocket-release-apk` only after successfully signing it. If the signing secrets are absent, CI still compiles the release variant for validation, emits a warning, and deliberately does not upload an unsigned APK as a release artifact.
+Release builds compile native libraries using CMake `Release` and `-O3`. GitHub Actions uploads the separately named `jarvis-pocket-release-apk` after verifying its signature. When release signing secrets are unavailable, CI signs the optimized release build with its temporary runner debug key for testing; that APK is not suitable for upgrades or Play Store distribution.
 
 Create the signing key once on a trusted Windows development computer. Keep the `.jks` file backed up in a secure offline location: every future update must use this same key to install as an update to the signed app.
 
@@ -59,7 +59,7 @@ The signing key and passwords are read only from GitHub Actions Secrets and are 
 Use a mobile-sized GGUF instruction model (around 1B parameters, Q4 quantization) from a source whose license permits your use. On first run, choose the model file from Settings. The app copies it into private app storage; it is not embedded in or uploaded from the APK. The configured prompt asks for short, warm, lightly witty responses and consistent use of “Sir”.
 
 For Vosk, download a small English model from the [Vosk model catalogue](https://alphacephei.com/vosk/models), extract it, then choose its directory in Settings. The model is copied into private app storage.
-The importer accepts either the model directory itself or a parent folder containing the extracted model. It locates and validates the `am`, `conf/model.conf`, and `graph` paths before replacing the installed copy. If recognition fails, the app displays the Vosk/native error in chat; reselect the extracted directory rather than its ZIP archive.
+The importer accepts either the model directory itself or a parent folder containing the extracted model. It recursively copies and validates required files, accepting either `graph/HCLG.fst` or both `graph/HCLr.fst` and `graph/Gr.fst`; validation errors name missing or empty files. If recognition fails, reselect the extracted directory rather than its ZIP archive.
 
 The GGUF picker copies the selected file directly into private app storage (without making a second full-size cache copy), verifies the `GGUF` header, and reports load progress and llama.cpp errors on the home screen. On a 4 GB phone, close other apps before the first model load; the model and 1,024-token context are held in memory while the app is active.
 

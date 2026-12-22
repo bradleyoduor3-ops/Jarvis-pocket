@@ -12,7 +12,9 @@ class VoskModelImporter(private val context: Context) {
             ?: throw IOException("Android could not open the selected folder.")
         val staging = File(context.filesDir, "vosk-model.importing")
         val target = File(context.filesDir, MODEL_DIRECTORY)
-        staging.deleteRecursively()
+        if (staging.exists() && !staging.deleteRecursively()) {
+            throw IOException("Could not clear temporary speech-model storage.")
+        }
         if (!staging.mkdirs()) throw IOException("Could not create private speech-model storage.")
 
         try {
@@ -59,6 +61,35 @@ class VoskModelImporter(private val context: Context) {
         }
     }
 
+    private fun validateModel(directory: File) {
+        val requiredFiles = listOf(
+            "am/final.mdl",
+            "conf/mfcc.conf",
+            "conf/model.conf",
+            "graph/phones/word_boundary.int"
+        )
+        val missingFiles = requiredFiles.filterNot { relativePath ->
+            File(directory, relativePath).let { it.isFile && it.length() > 0 }
+        }
+        if (missingFiles.isNotEmpty()) {
+            throw IOException("Required Vosk model file(s) are missing or empty: ${missingFiles.joinToString()}.")
+        }
+
+        val hasHclg = File(directory, "graph/HCLG.fst").let { it.isFile && it.length() > 0 }
+        val hasHclr = File(directory, "graph/HCLr.fst").let { it.isFile && it.length() > 0 }
+        val hasGr = File(directory, "graph/Gr.fst").let { it.isFile && it.length() > 0 }
+        if (!hasHclg && !(hasHclr && hasGr)) {
+            val missingGraphFiles = buildList {
+                if (!hasHclr) add("graph/HCLr.fst")
+                if (!hasGr) add("graph/Gr.fst")
+            }
+            throw IOException(
+                "Required Vosk graph files are missing or empty: ${missingGraphFiles.joinToString()}. " +
+                    "Expected graph/HCLG.fst or both graph/HCLr.fst and graph/Gr.fst."
+            )
+        }
+    }
+
     private fun findModelRoot(directory: File, depth: Int): File? {
         if (hasModelDirectories(directory)) return directory
         if (depth >= MAX_WRAPPER_DEPTH) return null
@@ -73,20 +104,6 @@ class VoskModelImporter(private val context: Context) {
         File(directory, "am").isDirectory &&
             File(directory, "conf").isDirectory &&
             File(directory, "graph").isDirectory
-
-    private fun validateModel(directory: File) {
-        val required = listOf(
-            File(directory, "am"),
-            File(directory, "conf/model.conf"),
-            File(directory, "graph")
-        )
-        if (required.any { !it.exists() } ||
-            required.filter { it.isDirectory }.any { it.list()?.isNotEmpty() != true } ||
-            required.filter { it.isFile }.any { it.length() == 0L }
-        ) {
-            throw IOException("The selected folder has am/conf/graph, but required model files are missing or empty.")
-        }
-    }
 
     private fun copyLocalDirectory(source: File, target: File) {
         if (!target.mkdirs()) throw IOException("Could not prepare the imported Vosk model directory.")

@@ -67,6 +67,7 @@ class LocalAssistant(private val context: Context) {
             return "Please choose a local GGUF language model in Settings first, Sir."
         }
         try {
+            NativeLlama.beginGeneration()
             if (!loaded) {
                 _status.value = "Loading ${modelFile.name} into memory…"
                 val result = NativeLlama.loadModel(modelFile.absolutePath)
@@ -78,7 +79,7 @@ class LocalAssistant(private val context: Context) {
                 _status.value = "Model loaded · 1,024-token context · 4 CPU threads"
             }
             val safeText = userText.take(MAX_INPUT_CHARS)
-            val prompt = """<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+            val prompt = """<|start_header_id|>system<|end_header_id|>
 You are Jarvis Pocket: joyful, warm, loyal, cheerful, dry-witted, and lightly cheeky. Always address the user as Sir. Be calm, back the user's decisions, briefly flag risk, and answer in one or two sentences. Keep casual chat light; do not do deep research.<|eot_id|><|start_header_id|>user<|end_header_id|>
 $safeText<|eot_id|><|start_header_id|>assistant<|end_header_id|>"""
             _status.value = "Thinking · running locally"
@@ -97,6 +98,8 @@ $safeText<|eot_id|><|start_header_id|>assistant<|end_header_id|>"""
             return "The native model library failed, Sir: $message"
         }
     }
+
+    fun cancelGeneration() = NativeLlama.cancelGeneration()
 
     fun isReady() = modelFile.isFile && modelFile.length() >= MINIMUM_MODEL_BYTES
 

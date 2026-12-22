@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -47,13 +46,24 @@ import com.jarvispocket.service.WakeWordService
 import com.jarvispocket.voice.SpeechOutput
 import com.jarvispocket.voice.VoskModelImporter
 import com.jarvispocket.weather.WeatherRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-private data class ChatLine(val text: String, val fromUser: Boolean)
+private val chatLineIds = AtomicLong()
+private const val MODEL_RESPONSE_TIMEOUT_MILLIS = 60_000L
+
+private data class ChatLine(
+    val text: String,
+    val fromUser: Boolean,
+    val id: Long = chatLineIds.incrementAndGet()
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +82,6 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     var showNotes by remember { mutableStateOf(false) }
     var onboarding by remember { mutableStateOf(!assistant.isReady()) }
     var offline by remember { mutableStateOf(preferences.offline) }
-    var activeStreamId by remember { mutableLongStateOf(0L) }
     var chat by remember {
         mutableStateOf(listOf(ChatLine("Good morning, Sir. All systems are running smoothly.", false)))
     }
@@ -123,7 +132,7 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     }
 
     fun send(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank() || status == "Thinking") return
         chat = chat + ChatLine(text, true)
         input = ""
         status = "Thinking"
@@ -175,36 +184,58 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
                     status = "Listening"
                     return@launch
                 }
-
-                chat = chat + ChatLine("", false)
+                val responseLine = ChatLine("Thinking...", false)
+                chat = chat + responseLine
                 var streamed = ""
                 var lastPublishedLength = 0
                 var lastPublishedAt = System.currentTimeMillis()
-                val streamId = System.nanoTime()
-                activeStreamId = streamId
-                val answer = withContext(Dispatchers.IO) {
-                    assistant.respond(text) { token ->
-                        streamed += token
-                        val now = System.currentTimeMillis()
-                        if (streamed.length - lastPublishedLength >= 24 || now - lastPublishedAt >= 150) {
-                            lastPublishedLength = streamed.length
-                            lastPublishedAt = now
-                            val partial = streamed
-                            scope.launch(Dispatchers.Main.immediate) {
-                                if (activeStreamId == streamId) {
-                                    chat = chat.dropLast(1) + ChatLine(partial, false)
+                val timedOut = AtomicBoolean(false)
+                val timeoutJob = scope.launch {
+                    delay(MODEL_RESPONSE_TIMEOUT_MILLIS)
+                    timedOut.set(true)
+                    assistant.cancelGeneration()
+                }
+                val answer = try {
+                    withContext(Dispatchers.IO) {
+                        assistant.respond(text) { token ->
+                            streamed += token
+                            val now = System.currentTimeMillis()
+                            if (streamed.length - lastPublishedLength >= 24 ||
+                                now - lastPublishedAt >= 150
+                            ) {
+                                lastPublishedLength = streamed.length
+                                lastPublishedAt = now
+                                val partial = streamed
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (!timedOut.get()) {
+                                        chat = chat.map { line ->
+                                            if (line.id == responseLine.id) line.copy(text = partial) else line
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                } finally {
+                    timeoutJob.cancel()
                 }
-                activeStreamId = 0L
-                chat = chat.dropLast(1) + ChatLine(answer, false)
+                if (timedOut.get()) {
+                    chat = chat.map { line ->
+                        if (line.id == responseLine.id) {
+                            line.copy(text = "The local model timed out. Try a smaller model and send your message again, Sir.")
+                        } else line
+                    }
+                    status = "Error"
+                    return@launch
+                }
+                chat = chat.map { line ->
+                    if (line.id == responseLine.id) line.copy(text = answer) else line
+                }
                 status = "Speaking"
                 speaker.speak(answer, preferences.voiceSpeed)
                 status = "Listening"
             } catch (error: Exception) {
-                activeStreamId = 0L
+                if (error is CancellationException) throw error
                 val message = error.localizedMessage ?: error.javaClass.simpleName
                 chat = chat + ChatLine("I couldn't complete that request, Sir: $message", false)
                 status = "Ready · request failed"
