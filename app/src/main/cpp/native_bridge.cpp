@@ -20,6 +20,53 @@ void batch_set(llama_batch_ext * batch, const llama_token * tokens, int count, l
     }
     if (count > 0) llama_batch_ext_set_output_logits(batch, count - 1, true);
 }
+
+jstring to_java_string(JNIEnv *env, const std::string &text) {
+    std::vector<jchar> utf16;
+    for (size_t i = 0; i < text.size();) {
+        const auto first = static_cast<unsigned char>(text[i]);
+        uint32_t codepoint = 0xFFFD;
+        size_t length = 1;
+        if (first < 0x80) {
+            codepoint = first;
+        } else if ((first & 0xE0) == 0xC0 && i + 1 < text.size()) {
+            codepoint = ((first & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
+            length = 2;
+        } else if ((first & 0xF0) == 0xE0 && i + 2 < text.size()) {
+            codepoint = ((first & 0x0F) << 12)
+                    | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6)
+                    | (static_cast<unsigned char>(text[i + 2]) & 0x3F);
+            length = 3;
+        } else if ((first & 0xF8) == 0xF0 && i + 3 < text.size()) {
+            codepoint = ((first & 0x07) << 18)
+                    | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12)
+                    | ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6)
+                    | (static_cast<unsigned char>(text[i + 3]) & 0x3F);
+            length = 4;
+        }
+        i += length;
+        if (codepoint <= 0xFFFF) {
+            utf16.push_back(static_cast<jchar>(codepoint));
+        } else {
+            codepoint -= 0x10000;
+            utf16.push_back(static_cast<jchar>(0xD800 + (codepoint >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00 + (codepoint & 0x3FF)));
+        }
+    }
+    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
+}
+
+size_t complete_utf8_prefix(const std::string &text) {
+    size_t i = 0;
+    while (i < text.size()) {
+        const auto first = static_cast<unsigned char>(text[i]);
+        const size_t length = first < 0x80 ? 1 : (first & 0xE0) == 0xC0 ? 2
+                : (first & 0xF0) == 0xE0 ? 3 : (first & 0xF8) == 0xF0 ? 4 : 1;
+        if (i + length > text.size()) break;
+        i += length;
+    }
+    return i;
+}
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -79,6 +126,7 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
     const jclass callback_class = env->GetObjectClass(callback);
     const jmethodID on_token = env->GetMethodID(callback_class, "onToken", "(Ljava/lang/String;)V");
     std::string answer;
+    std::string pending_utf8;
     int count = static_cast<int>(tokens.size());
     for (int position = count; position < 1024 && answer.size() < 1500; ++position) {
         if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
@@ -89,8 +137,12 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
         if (piece_size <= 0) break;
         std::string fragment(piece, piece_size);
         answer += fragment;
-        if (on_token != nullptr) {
-            jstring token_text = env->NewStringUTF(fragment.c_str());
+        pending_utf8 += fragment;
+        const size_t ready = complete_utf8_prefix(pending_utf8);
+        if (ready > 0 && on_token != nullptr) {
+            const std::string ready_text = pending_utf8.substr(0, ready);
+            pending_utf8.erase(0, ready);
+            jstring token_text = to_java_string(env, ready_text);
             env->CallVoidMethod(callback, on_token, token_text);
             env->DeleteLocalRef(token_text);
             if (env->ExceptionCheck()) {
@@ -103,7 +155,14 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
     }
     llama_sampler_free(sampler);
     llama_batch_ext_free(batch);
-    return env->NewStringUTF(answer.empty() ? "I'm afraid the local model couldn't answer just now, Sir." : answer.c_str());
+    if (!pending_utf8.empty() && on_token != nullptr) {
+        jstring final_text = to_java_string(env, pending_utf8);
+        env->CallVoidMethod(callback, on_token, final_text);
+        env->DeleteLocalRef(final_text);
+    }
+    return to_java_string(env, answer.empty()
+        ? "I'm afraid the local model couldn't answer just now, Sir."
+        : answer);
 }
 
 extern "C" JNIEXPORT void JNICALL
