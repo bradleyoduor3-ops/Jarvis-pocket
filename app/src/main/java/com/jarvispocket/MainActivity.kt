@@ -16,8 +16,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val settings = getSharedPreferences("jarvis-settings", MODE_PRIVATE)
         setContent {
+            val systemDarkTheme = isSystemInDarkTheme()
             var darkTheme by remember {
-                mutableStateOf(settings.getBoolean("dark_theme", isSystemInDarkTheme()))
+                mutableStateOf(settings.getBoolean("dark_theme", systemDarkTheme))
             }
             JarvisTheme(darkTheme) {
                 JarvisApp(darkTheme = darkTheme) { selected ->

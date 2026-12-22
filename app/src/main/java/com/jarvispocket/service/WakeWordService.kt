@@ -54,6 +54,7 @@ class WakeWordService : Service() {
                 val minimum = AudioRecord.getMinBufferSize(
                     16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
                 )
+                check(minimum > 0) { "This device cannot capture mono 16 kHz audio." }
                 val audio = AudioRecord(
                     MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minimum.coerceAtLeast(4096)
@@ -110,7 +111,11 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         running = false
-        if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder?.stop()
+        try {
+            if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder?.stop()
+        } catch (_: IllegalStateException) {
+            // The recognition worker may have released the recorder concurrently.
+        }
         worker?.join(500)
         toneGenerator?.release()
         super.onDestroy()

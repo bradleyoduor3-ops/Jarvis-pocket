@@ -35,7 +35,7 @@ class DeviceCommands(private val context: Context) {
                 "There are about $free gigabytes free on this storage volume, Sir."
             }
             text.contains("wifi") || text.contains("wi-fi") -> open(Settings.Panel.ACTION_WIFI)
-            text.contains("bluetooth") -> open(Settings.Panel.ACTION_BLUETOOTH)
+            text.contains("bluetooth") -> open(Settings.ACTION_BLUETOOTH_SETTINGS)
             text.contains("brightness") -> open(Settings.ACTION_DISPLAY_SETTINGS)
             text.contains("flashlight") || text.contains("torch") -> toggleTorch()
             text.startsWith("open ") -> openAppOrUrl(raw.substringAfter("open ").trim())

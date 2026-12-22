@@ -15,7 +15,8 @@ class VisionCoordinator(context: Context) {
         ) {
             return "Please choose a vision model in Settings first, Sir."
         }
-        val memory = appContext.getSystemService(ActivityManager::class.java).memoryInfo
+        val memory = ActivityManager.MemoryInfo()
+        appContext.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
         if (memory.availMem < MIN_FREE_MEMORY_BYTES) {
             return "Memory is a little tight for vision right now, Sir. Close a few apps and try again."
         }

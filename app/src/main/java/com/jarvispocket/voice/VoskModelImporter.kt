@@ -25,7 +25,7 @@ class VoskModelImporter(private val context: Context) {
                 copyDirectory(child, output)
             } else {
                 context.contentResolver.openInputStream(child.uri)?.use { input ->
-                    output.outputStream().use(input::copyTo)
+                    output.outputStream().use { targetStream -> input.copyTo(targetStream) }
                 } ?: error("Could not read a selected Vosk model file.")
             }
         }

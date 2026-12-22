@@ -5,6 +5,7 @@ import com.jarvispocket.reminders.JarvisDao
 import com.jarvispocket.reminders.Note
 import com.jarvispocket.reminders.Reminder
 import com.jarvispocket.reminders.ReminderScheduler
+import com.jarvispocket.reminders.notesSnapshot
 import com.jarvispocket.weather.WeatherRepository
 import com.jarvispocket.vision.VisionCoordinator
 import java.time.LocalDate
