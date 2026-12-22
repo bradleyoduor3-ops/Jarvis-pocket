@@ -1,6 +1,7 @@
 #include <jni.h>
 #include "llama.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@ namespace {
 llama_model * model = nullptr;
 llama_context * context = nullptr;
 std::mutex inference_mutex;
+std::atomic<bool> generation_cancelled{false};
 
 void batch_set(llama_batch_ext * batch, const llama_token * tokens, int count, llama_pos start) {
     llama_batch_ext_clear(batch);
@@ -67,6 +69,16 @@ size_t complete_utf8_prefix(const std::string &text) {
     }
     return i;
 }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jarvispocket_model_NativeLlama_beginGeneration(JNIEnv *, jobject) {
+    generation_cancelled.store(false);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jarvispocket_model_NativeLlama_cancelGeneration(JNIEnv *, jobject) {
+    generation_cancelled.store(true);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -129,7 +141,9 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
     std::string pending_utf8;
     int count = static_cast<int>(tokens.size());
     for (int position = count; position < 1024 && answer.size() < 1500; ++position) {
+        if (generation_cancelled.load()) break;
         if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
+        if (generation_cancelled.load()) break;
         const llama_token next = llama_sampler_sample(sampler, context, -1);
         if (llama_vocab_is_eog(vocab, next)) break;
         char piece[256];

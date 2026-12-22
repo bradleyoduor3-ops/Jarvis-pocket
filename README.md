@@ -5,7 +5,7 @@ Jarvis Pocket is an Android-first, offline-oriented voice assistant for Android 
 ## What is currently implemented
 
 - Compose chat UI with dark/light themes, animated status orb, offline badge, first-run model picker, and British-English Android TextToSpeech fallback.
-- llama.cpp CPU inference through JNI, with a 1024-token context, four threads, and token callbacks for streaming.
+- llama.cpp CPU inference through JNI, with a 1024-token context, four threads, token callbacks for streaming, and a visible 60-second generation timeout.
 - Vosk-backed foreground wake-word service, using an imported small English model and the “Hey Jarvis” phrase.
 - Room persistence for notes/reminders, natural-language reminder scheduling, local notification delivery, and notes/reminders screen.
 - Offline commands for app launch, websites, flashlight, Wi-Fi/Bluetooth/brightness settings, alarms/timers, notification reading, time/date, battery, and storage.
@@ -24,7 +24,7 @@ Some features are still incomplete and are explicitly surfaced rather than simul
 
 Use a mobile-sized GGUF instruction model (around 1B parameters, Q4 quantization) from a source whose license permits your use. On first run, choose the model file from Settings. The app copies it into private app storage; it is not embedded in or uploaded from the APK. The configured prompt asks for short, warm, lightly witty responses and consistent use of “Sir”.
 
-For Vosk, download a small English model from the [Vosk model catalogue](https://alphacephei.com/vosk/models), extract it, then choose its directory in Settings. The model is copied into private app storage.
+For Vosk, download a small English model from the [Vosk model catalogue](https://alphacephei.com/vosk/models), extract it, then choose its directory in Settings. The model is copied recursively into private app storage and validated; either `graph/HCLG.fst` or both `graph/HCLr.fst` and `graph/Gr.fst` are accepted.
 
 For Piper, obtain a compatible English voice and its ONNX model/configuration from the [Piper voice catalogue](https://github.com/rhasspy/piper/blob/master/VOICES.md). Voice file selection is available in Settings; this build currently uses Android TextToSpeech because Piper phonemization and audio playback are not yet wired.
 

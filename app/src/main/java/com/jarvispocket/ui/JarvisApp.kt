@@ -46,13 +46,24 @@ import com.jarvispocket.service.WakeWordService
 import com.jarvispocket.voice.SpeechOutput
 import com.jarvispocket.voice.VoskModelImporter
 import com.jarvispocket.weather.WeatherRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-private data class ChatLine(val text: String, val fromUser: Boolean)
+private val chatLineIds = AtomicLong()
+private const val MODEL_RESPONSE_TIMEOUT_MILLIS = 60_000L
+
+private data class ChatLine(
+    val text: String,
+    val fromUser: Boolean,
+    val id: Long = chatLineIds.incrementAndGet()
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,7 +122,7 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     }
 
     fun send(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank() || status == "Thinking") return
         chat = chat + ChatLine(text, true)
         input = ""
         status = "Thinking"
@@ -161,17 +172,54 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
                 status = "Listening"
                 return@launch
             }
-            chat = chat + ChatLine("", false)
+            val responseLine = ChatLine("Thinking...", false)
+            chat = chat + responseLine
             var streamed = ""
-            val answer = withContext(Dispatchers.IO) {
-                assistant.respond(text) { token ->
-                    streamed += token
-                    scope.launch(Dispatchers.Main.immediate) {
-                        chat = chat.dropLast(1) + ChatLine(streamed, false)
+            val timedOut = AtomicBoolean(false)
+            val timeoutJob = scope.launch {
+                delay(MODEL_RESPONSE_TIMEOUT_MILLIS)
+                timedOut.set(true)
+                assistant.cancelGeneration()
+            }
+            val answer = try {
+                withContext(Dispatchers.IO) {
+                    assistant.respond(text) { token ->
+                        streamed += token
+                        val snapshot = streamed
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (!timedOut.get()) {
+                                chat = chat.map { line ->
+                                    if (line.id == responseLine.id) line.copy(text = snapshot) else line
+                                }
+                            }
+                        }
                     }
                 }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                chat = chat.map { line ->
+                    if (line.id == responseLine.id) {
+                        line.copy(text = "I couldn't generate a reply: ${error.message ?: "the local model failed."}")
+                    } else line
+                }
+                status = "Error"
+                return@launch
+            } finally {
+                timeoutJob.cancel()
             }
-            chat = chat.dropLast(1) + ChatLine(answer, false)
+            if (timedOut.get()) {
+                chat = chat.map { line ->
+                    if (line.id == responseLine.id) {
+                        line.copy(text = "The local model timed out. Try a smaller model and send your message again, Sir.")
+                    } else line
+                }
+                status = "Error"
+                return@launch
+            }
+            chat = chat.map { line ->
+                if (line.id == responseLine.id) line.copy(text = answer) else line
+            }
             status = "Speaking"
             speaker.speak(answer, preferences.voiceSpeed)
             status = "Listening"
