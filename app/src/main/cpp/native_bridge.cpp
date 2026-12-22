@@ -12,6 +12,9 @@ llama_model * model = nullptr;
 llama_context * context = nullptr;
 std::mutex inference_mutex;
 std::atomic<bool> generation_cancelled{false};
+bool backend_initialized = false;
+constexpr int kContextSize = 1024;
+constexpr int kBatchSize = 128;
 
 void batch_set(llama_batch_ext * batch, const llama_token * tokens, int count, llama_pos start) {
     llama_batch_ext_clear(batch);
@@ -81,31 +84,41 @@ Java_com_jarvispocket_model_NativeLlama_cancelGeneration(JNIEnv *, jobject) {
     generation_cancelled.store(true);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_jarvispocket_model_NativeLlama_loadModel(JNIEnv *env, jobject, jstring path) {
     std::lock_guard<std::mutex> lock(inference_mutex);
     const char *utf = env->GetStringUTFChars(path, nullptr);
-    if (utf == nullptr) return JNI_FALSE;
+    if (utf == nullptr) return to_java_string(env, "Could not read the selected model path.");
     if (context != nullptr) llama_free(context);
     if (model != nullptr) llama_model_free(model);
-    llama_backend_init();
+    context = nullptr;
+    model = nullptr;
+    if (!backend_initialized) {
+        llama_backend_init();
+        backend_initialized = true;
+    }
     auto model_params = llama_model_default_params();
     model_params.n_gpu_layers = 0;
     model = llama_model_load_from_file(utf, model_params);
     env->ReleaseStringUTFChars(path, utf);
-    if (model == nullptr) return JNI_FALSE;
+    if (model == nullptr) {
+        return to_java_string(env,
+            "llama.cpp could not open this GGUF. The file may be incomplete, incompatible, or too large for available memory.");
+    }
     auto context_params = llama_context_default_params();
-    context_params.n_ctx = 1024;
-    context_params.n_batch = 1024;
+    context_params.n_ctx = kContextSize;
+    context_params.n_batch = kBatchSize;
+    context_params.n_ubatch = kBatchSize;
     context_params.n_threads = 4;
     context_params.n_threads_batch = 4;
     context = llama_init_from_model(model, context_params);
     if (context == nullptr) {
         llama_model_free(model);
         model = nullptr;
-        return JNI_FALSE;
+        return to_java_string(env,
+            "The weights opened, but Android could not allocate a 1,024-token context. Close other apps and retry.");
     }
-    return JNI_TRUE;
+    return to_java_string(env, "OK");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -128,32 +141,50 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
                                       tokens.data(), token_count, true, true);
     env->ReleaseStringUTFChars(prompt, prompt_chars);
     if (parsed < 0) return env->NewStringUTF("That request is too long for the local model, Sir.");
-    if (tokens.size() > 900) tokens.erase(tokens.begin(), tokens.end() - 900);
+    if (tokens.size() > 900) {
+        return env->NewStringUTF("That message is too long for the 1,024-token context, Sir.");
+    }
     llama_memory_clear(llama_get_memory(context), true);
     auto * batch = llama_batch_ext_init(context);
-    batch_set(batch, tokens.data(), static_cast<int>(tokens.size()), 0);
+    if (batch == nullptr) return env->NewStringUTF("llama.cpp could not allocate a prompt batch, Sir.");
+    for (size_t offset = 0; offset < tokens.size(); offset += kBatchSize) {
+        const int chunk_size = static_cast<int>(
+            std::min(static_cast<size_t>(kBatchSize), tokens.size() - offset));
+        batch_set(batch, tokens.data() + offset, chunk_size, static_cast<llama_pos>(offset));
+        if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+            llama_batch_ext_free(batch);
+            return env->NewStringUTF("llama.cpp failed while processing the prompt. Please retry, Sir.");
+        }
+    }
     auto * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    if (sampler == nullptr) {
+        llama_batch_ext_free(batch);
+        return env->NewStringUTF("llama.cpp could not allocate a text sampler, Sir.");
+    }
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.7f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
     const jclass callback_class = env->GetObjectClass(callback);
     const jmethodID on_token = env->GetMethodID(callback_class, "onToken", "(Ljava/lang/String;)V");
     std::string answer;
     std::string pending_utf8;
-    int count = static_cast<int>(tokens.size());
-    for (int position = count; position < 1024 && answer.size() < 1500; ++position) {
-        if (generation_cancelled.load()) break;
-        if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
+    for (int position = static_cast<int>(tokens.size());
+         position < kContextSize && answer.size() < 1'000; ++position) {
         if (generation_cancelled.load()) break;
         const llama_token next = llama_sampler_sample(sampler, context, -1);
+        if (generation_cancelled.load()) break;
         if (llama_vocab_is_eog(vocab, next)) break;
         char piece[256];
         const int piece_size = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, true);
-        if (piece_size <= 0) break;
+        if (piece_size <= 0) {
+            answer = "llama.cpp could not decode a generated token.";
+            break;
+        }
         std::string fragment(piece, piece_size);
         answer += fragment;
         pending_utf8 += fragment;
         const size_t ready = complete_utf8_prefix(pending_utf8);
         if (ready > 0 && on_token != nullptr) {
+            if (generation_cancelled.load()) break;
             const std::string ready_text = pending_utf8.substr(0, ready);
             pending_utf8.erase(0, ready);
             jstring token_text = to_java_string(env, ready_text);
@@ -164,8 +195,14 @@ Java_com_jarvispocket_model_NativeLlama_generate(JNIEnv *env, jobject, jstring p
                 break;
             }
         }
+        if (generation_cancelled.load()) break;
         batch_set(batch, &next, 1, position);
-        count = position + 1;
+        if (llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+            answer = answer.empty()
+                ? "llama.cpp failed while generating a reply."
+                : answer + "\n[Generation stopped after a native decoding error.]";
+            break;
+        }
     }
     llama_sampler_free(sampler);
     llama_batch_ext_free(batch);

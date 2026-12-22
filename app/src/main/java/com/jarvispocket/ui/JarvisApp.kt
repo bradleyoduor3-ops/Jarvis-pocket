@@ -75,6 +75,7 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     val commandHandler = remember { AssistantCommandHandler(context, app.database.dao()) }
     val speaker = remember { SpeechOutput(context) }
     val preferences = remember { AppPreferences(context) }
+    val modelStatus by assistant.status.collectAsState()
     var input by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Standing by") }
     var settings by remember { mutableStateOf(false) }
@@ -87,11 +88,20 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
 
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch(Dispatchers.IO) {
-            val file = java.io.File(context.cacheDir, "assistant-selected.gguf")
-            val copied = context.contentResolver.openInputStream(uri)?.use { source ->
-                file.outputStream().use { destination -> source.copyTo(destination) }
+            try {
+                val source = context.contentResolver.openInputStream(uri)
+                    ?: throw java.io.IOException("Android could not read the selected file.")
+                assistant.importModel(source)
+                withContext(Dispatchers.Main) {
+                    chat = chat + ChatLine("Local GGUF model selected and verified, Sir.", false)
+                }
+            } catch (error: Exception) {
+                val message = error.localizedMessage ?: error.javaClass.simpleName
+                assistant.reportError(message)
+                withContext(Dispatchers.Main) {
+                    chat = chat + ChatLine("I couldn't import that model, Sir: $message", false)
+                }
             }
-            if (copied != null) assistant.importModel(file)
         }
     }
     val voskPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -127,102 +137,109 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
         input = ""
         status = "Thinking"
         scope.launch {
-            val commandReply = withContext(Dispatchers.IO) { commandHandler.handle(text) }
-            if (commandReply != null) {
-                chat = chat + ChatLine(commandReply, false)
-                status = "Speaking"
-                speaker.speak(commandReply, preferences.voiceSpeed)
-                status = "Listening"
-                return@launch
-            }
-            if (text.contains("weather", ignoreCase = true)) {
-                val city = preferences.weatherCity
-                if (offline) {
-                    val cached = withContext(Dispatchers.IO) { WeatherRepository(context).cachedSummary() }
-                    val reply = if (cached != null) "The last weather report I have is $cached, Sir."
-                    else "Offline mode is enabled, Sir, and I don't have a cached forecast yet."
+            try {
+                val commandReply = withContext(Dispatchers.IO) { commandHandler.handle(text) }
+                if (commandReply != null) {
+                    chat = chat + ChatLine(commandReply, false)
+                    status = "Speaking"
+                    speaker.speak(commandReply, preferences.voiceSpeed)
+                    status = "Listening"
+                    return@launch
+                }
+
+                if (text.contains("weather", ignoreCase = true)) {
+                    val city = preferences.weatherCity
+                    if (offline) {
+                        val cached = withContext(Dispatchers.IO) { WeatherRepository(context).cachedSummary() }
+                        val reply = if (cached != null) "The last weather report I have is $cached, Sir."
+                        else "Offline mode is enabled, Sir, and I don't have a cached forecast yet."
+                        chat = chat + ChatLine(reply, false)
+                        speaker.speak(reply, preferences.voiceSpeed)
+                        status = "Listening"
+                        return@launch
+                    }
+                    if (city.isBlank()) {
+                        val reply = "Please add your city in Settings before I fetch the weather, Sir."
+                        chat = chat + ChatLine(reply, false)
+                        speaker.speak(reply, preferences.voiceSpeed)
+                        status = "Listening"
+                        return@launch
+                    }
+                    val repository = WeatherRepository(context)
+                    val reply = try {
+                        withContext(Dispatchers.IO) { repository.fetchForCity(city) }
+                    } catch (error: IOException) {
+                        val cached = withContext(Dispatchers.IO) { repository.cachedSummary() }
+                        if (cached != null) "I couldn't refresh the forecast, Sir. The last report is $cached."
+                        else "I couldn't reach the weather service, Sir. Please check your connection."
+                    } catch (error: JSONException) {
+                        "The weather service returned an unreadable forecast, Sir."
+                    } catch (error: IllegalStateException) {
+                        error.message ?: "Weather is unavailable at the moment, Sir."
+                    } catch (error: IllegalArgumentException) {
+                        error.message ?: "I couldn't find that city, Sir."
+                    }
                     chat = chat + ChatLine(reply, false)
                     speaker.speak(reply, preferences.voiceSpeed)
                     status = "Listening"
                     return@launch
                 }
-                if (city.isBlank()) {
-                    val reply = "Please add your city in Settings before I fetch the weather, Sir."
-                    chat = chat + ChatLine(reply, false)
-                    speaker.speak(reply, preferences.voiceSpeed)
-                    status = "Listening"
-                    return@launch
+                val responseLine = ChatLine("Thinking...", false)
+                chat = chat + responseLine
+                var streamed = ""
+                var lastPublishedLength = 0
+                var lastPublishedAt = System.currentTimeMillis()
+                val timedOut = AtomicBoolean(false)
+                val timeoutJob = scope.launch {
+                    delay(MODEL_RESPONSE_TIMEOUT_MILLIS)
+                    timedOut.set(true)
+                    assistant.cancelGeneration()
                 }
-                val repository = WeatherRepository(context)
-                val reply = try {
-                    withContext(Dispatchers.IO) { repository.fetchForCity(city) }
-                } catch (error: IOException) {
-                    val cached = withContext(Dispatchers.IO) { repository.cachedSummary() }
-                    if (cached != null) "I couldn't refresh the forecast, Sir. The last report is $cached."
-                    else "I couldn't reach the weather service, Sir. Please check your connection."
-                } catch (error: JSONException) {
-                    "The weather service returned an unreadable forecast, Sir."
-                } catch (error: IllegalStateException) {
-                    error.message ?: "Weather is unavailable at the moment, Sir."
-                } catch (error: IllegalArgumentException) {
-                    error.message ?: "I couldn't find that city, Sir."
-                }
-                chat = chat + ChatLine(reply, false)
-                speaker.speak(reply, preferences.voiceSpeed)
-                status = "Listening"
-                return@launch
-            }
-            val responseLine = ChatLine("Thinking...", false)
-            chat = chat + responseLine
-            var streamed = ""
-            val timedOut = AtomicBoolean(false)
-            val timeoutJob = scope.launch {
-                delay(MODEL_RESPONSE_TIMEOUT_MILLIS)
-                timedOut.set(true)
-                assistant.cancelGeneration()
-            }
-            val answer = try {
-                withContext(Dispatchers.IO) {
-                    assistant.respond(text) { token ->
-                        streamed += token
-                        val snapshot = streamed
-                        scope.launch(Dispatchers.Main.immediate) {
-                            if (!timedOut.get()) {
-                                chat = chat.map { line ->
-                                    if (line.id == responseLine.id) line.copy(text = snapshot) else line
+                val answer = try {
+                    withContext(Dispatchers.IO) {
+                        assistant.respond(text) { token ->
+                            streamed += token
+                            val now = System.currentTimeMillis()
+                            if (streamed.length - lastPublishedLength >= 24 ||
+                                now - lastPublishedAt >= 150
+                            ) {
+                                lastPublishedLength = streamed.length
+                                lastPublishedAt = now
+                                val partial = streamed
+                                scope.launch(Dispatchers.Main.immediate) {
+                                    if (!timedOut.get()) {
+                                        chat = chat.map { line ->
+                                            if (line.id == responseLine.id) line.copy(text = partial) else line
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                } finally {
+                    timeoutJob.cancel()
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: RuntimeException) {
+                if (timedOut.get()) {
+                    chat = chat.map { line ->
+                        if (line.id == responseLine.id) {
+                            line.copy(text = "The local model timed out. Try a smaller model and send your message again, Sir.")
+                        } else line
+                    }
+                    status = "Error"
+                    return@launch
+                }
                 chat = chat.map { line ->
-                    if (line.id == responseLine.id) {
-                        line.copy(text = "I couldn't generate a reply: ${error.message ?: "the local model failed."}")
-                    } else line
+                    if (line.id == responseLine.id) line.copy(text = answer) else line
                 }
-                status = "Error"
-                return@launch
-            } finally {
-                timeoutJob.cancel()
+                status = "Speaking"
+                speaker.speak(answer, preferences.voiceSpeed)
+                status = "Listening"
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val message = error.localizedMessage ?: error.javaClass.simpleName
+                chat = chat + ChatLine("I couldn't complete that request, Sir: $message", false)
+                status = "Ready · request failed"
             }
-            if (timedOut.get()) {
-                chat = chat.map { line ->
-                    if (line.id == responseLine.id) {
-                        line.copy(text = "The local model timed out. Try a smaller model and send your message again, Sir.")
-                    } else line
-                }
-                status = "Error"
-                return@launch
-            }
-            chat = chat.map { line ->
-                if (line.id == responseLine.id) line.copy(text = answer) else line
-            }
-            status = "Speaking"
-            speaker.speak(answer, preferences.voiceSpeed)
-            status = "Listening"
         }
     }
 
@@ -333,6 +350,7 @@ fun JarvisApp(darkTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
             Column(Modifier.fillMaxSize().padding(padding)) {
                 Orb(status, Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
                 Text(status, Modifier.align(Alignment.CenterHorizontally), color = MaterialTheme.colorScheme.primary)
+                Text(modelStatus, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.labelSmall)
                 TextButton(onClick = { showNotes = true }, modifier = Modifier.align(Alignment.End)) {
                     Text("Notes & reminders")
                 }

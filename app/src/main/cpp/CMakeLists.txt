@@ -17,5 +17,6 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(llama)
 
 add_library(jarvis_native SHARED native_bridge.cpp)
+target_compile_options(jarvis_native PRIVATE $<$<CONFIG:Release>:-O3>)
 find_library(log-lib log)
 target_link_libraries(jarvis_native PRIVATE llama ${log-lib})
