@@ -59,6 +59,10 @@ class WakeWordService : Service() {
                     MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minimum.coerceAtLeast(4096)
                 )
+                if (audio.state != AudioRecord.STATE_INITIALIZED) {
+                    audio.release()
+                    throw IllegalStateException("Android could not initialize the microphone recorder.")
+                }
                 recorder = audio
                 audio.startRecording()
                 val buffer = ByteArray(4096)
@@ -88,13 +92,13 @@ class WakeWordService : Service() {
                 sendBroadcast(Intent(ACTION_VOICE_ERROR).setPackage(packageName)
                     .putExtra(EXTRA_TEXT, error.localizedMessage ?: "Microphone permission is required."))
                 stopSelf()
-            } catch (error: IllegalStateException) {
+            } catch (error: Exception) {
                 sendBroadcast(Intent(ACTION_VOICE_ERROR).setPackage(packageName)
-                    .putExtra(EXTRA_TEXT, error.localizedMessage ?: "Speech recognition could not start."))
+                    .putExtra(EXTRA_TEXT, "Vosk could not start: ${error.localizedMessage ?: error.javaClass.simpleName}"))
                 stopSelf()
-            } catch (error: java.io.IOException) {
+            } catch (error: LinkageError) {
                 sendBroadcast(Intent(ACTION_VOICE_ERROR).setPackage(packageName)
-                    .putExtra(EXTRA_TEXT, error.localizedMessage ?: "The selected Vosk model could not be opened."))
+                    .putExtra(EXTRA_TEXT, "Vosk native library failed to load: ${error.localizedMessage ?: error.javaClass.simpleName}"))
                 stopSelf()
             } finally {
                 recognizer?.close()
